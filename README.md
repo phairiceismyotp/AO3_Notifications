@@ -10,7 +10,7 @@ The project is unofficial and is not affiliated with Archive of Our Own, the Org
 
 The tutorial uses real AO3 data for an objective demonstration:
 
-- Work: [From You, A Whisper of Hope](https://www.youtube.com/watch?v=NvqcZP89N5o)
+- Work: [From You, A Whisper of Hope](https://archiveofourown.org/works/68383601/chapters/176976881)
 - Author: [VanToRia](https://archiveofourown.org/users/VanToRia/pseuds/VanToRia)
 - Series: [The Death and the Pale Dawn](https://archiveofourown.org/series/4966846)
 
