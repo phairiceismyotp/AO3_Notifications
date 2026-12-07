@@ -30,9 +30,9 @@ Screenshots use fictional demo data for display purposes only. They do not conta
 - Notification cards for new works, single chapter updates, and bulk chapter updates.
 - Unread count on the bell button and browser tab title.
 - Auto-read when a card is mostly viewed.
-- Cross-tab read-state sync through Violentmonkey storage.
+- Cross-tab read-state sync through Violentmonkey storage. Concurrent updates merge, preserving the union of cards marked read in each tab.
 - Manual Refresh button bypasses the Google Apps Script cache.
-- Light/dark UI follows the current AO3 skin color.
+- The widget uses a light color palette regardless of the current AO3 skin.
 
 ## Files
 
@@ -90,8 +90,10 @@ In `gscript.gs`:
 
 - `ao3NotificationQuery`: Gmail search query for AO3 notification emails.
 - `gmailThreadLimit`: Number of Gmail threads searched.
-- `notificationLimit`: Maximum parsed notifications returned by the service.
+- `notificationLimit`: Maximum parsed notifications returned by the service (default 100).
 - `cacheTtlSeconds`: Google Apps Script cache lifetime.
+
+The userscript groups chapter updates from the same email and work into one card. Because the service limit applies to parsed notifications before grouping, the feed may contain fewer cards than the userscript's `Number of Notifications` setting. If you need more cards, increase `notificationLimit` in `gscript.gs` and redeploy the Apps Script service. The user is responsible for choosing a limit that fits their needs.
 
 ## Privacy
 

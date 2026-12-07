@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AO3 Notifications
 // @namespace    https://github.com/phairiceismyotp/AO3_Notifications
-// @version      1.0.0
+// @version      1.1.0
 // @description  Show AO3 email notifications via a personal Google Apps Script service.
 // @author       phairiceismyotp (or3zz - Nguyen Tin)
 // @license      AGPL-3.0-only
@@ -44,6 +44,8 @@
     readNotificationIds: new Set(),
     readNotificationIdsSyncKey: '',
     readObserver: null,
+    requestVersion: 0,
+    refreshAfterCurrent: false,
     host: null,
     root: null
   };
@@ -75,6 +77,7 @@
       return;
     }
 
+    const requestVersion = appState.requestVersion;
     const serviceUrl = buildServiceUrl(bypassCache);
     if (!serviceUrl) {
       appState.isSettingsOpen = true;
@@ -96,12 +99,21 @@
       const notifications = groupNotifications(payload.items.map(normalizeNotification).filter(Boolean))
         .sort(compareNewestFirst)
         .slice(0, getNotificationLimit());
-      appState.notifications = notifications;
+      if (requestVersion === appState.requestVersion) {
+        appState.notifications = notifications;
+      }
     } catch (error) {
-      appState.error = error && error.message ? error.message : String(error);
+      if (requestVersion === appState.requestVersion) {
+        appState.error = error && error.message ? error.message : String(error);
+      }
     } finally {
       appState.isLoading = false;
-      renderWidget();
+      if (appState.refreshAfterCurrent) {
+        appState.refreshAfterCurrent = false;
+        fetchNotifications();
+      } else {
+        renderWidget();
+      }
     }
   }
 
@@ -129,6 +141,11 @@
   }
 
   function renderWidget() {
+    const previousBody = appState.root.querySelector('.body');
+    const previousScrollTop = previousBody ? previousBody.scrollTop : 0;
+    const previousSettingsValues = appState.isSettingsOpen
+      ? new Map(Array.from(appState.root.querySelectorAll('.settings input'), (input) => [input.name, input.value]))
+      : null;
     if (appState.readObserver) {
       appState.readObserver.disconnect();
       appState.readObserver = null;
@@ -151,7 +168,15 @@
       appState.isSettingsOpen ? renderSettings() : renderFeed()
     ]);
     appState.root.appendChild(panel);
-    if (!appState.isSettingsOpen) {
+    if (appState.isSettingsOpen && previousSettingsValues) {
+      appState.root.querySelectorAll('.settings input').forEach((input) => {
+        if (previousSettingsValues.has(input.name)) {
+          input.value = previousSettingsValues.get(input.name);
+        }
+      });
+    } else if (!appState.isSettingsOpen) {
+      const body = appState.root.querySelector('.body');
+      body.scrollTop = previousScrollTop;
       observeUnreadCards();
     }
   }
@@ -166,9 +191,6 @@
   }
 
   function closePanel() {
-    // Closing the feed counts the currently loaded cards as read, while cards
-    // still visible in an open panel are marked read after mostly being viewed.
-    markAsRead(appState.notifications);
     appState.isPanelOpen = false;
     renderWidget();
   }
@@ -248,8 +270,14 @@
         GM_setValue(CONFIG.notificationLimitKey, notificationLimit);
         appState.readNotificationIds = loadReadNotificationIds();
         registerReadNotificationSync();
+        appState.requestVersion += 1;
         appState.isSettingsOpen = false;
-        fetchNotifications();
+        if (appState.isLoading) {
+          appState.refreshAfterCurrent = true;
+          renderWidget();
+        } else {
+          fetchNotifications();
+        }
       }
     }, [
       renderField('Deployment ID', deploymentInput),
@@ -278,11 +306,20 @@
       appState.readObserver.disconnect();
       appState.readObserver = null;
     }
-    // A card is auto-read once at least 75% of it is visible in the feed.
+    const feed = appState.root.querySelector('.body');
+    const cards = appState.root.querySelectorAll('.card:not(.is-read)');
+    if (!feed || !cards.length) {
+      return;
+    }
+    const readThresholds = new Map();
+    cards.forEach((card) => {
+      const cardHeight = card.getBoundingClientRect().height;
+      readThresholds.set(card, Math.min(0.5, feed.clientHeight / (2 * cardHeight)));
+    });
     const observer = new IntersectionObserver((entries) => {
       let readCount = 0;
       entries.forEach((entry) => {
-        if (!entry.isIntersecting) {
+        if (!entry.isIntersecting || entry.intersectionRatio < readThresholds.get(entry.target)) {
           return;
         }
         observer.unobserve(entry.target);
@@ -296,17 +333,9 @@
         saveReadNotificationIds(appState.readNotificationIds);
         syncNotificationState();
       }
-    }, { threshold: 0.75 });
+    }, { root: feed, threshold: Array.from(new Set(readThresholds.values())) });
     appState.readObserver = observer;
-    appState.root.querySelectorAll('.card:not(.is-read)').forEach((card) => observer.observe(card));
-  }
-
-  function markAsRead(notifications) {
-    const unread = notifications.filter((notification) => !appState.readNotificationIds.has(notification.id));
-    unread.forEach((notification) => appState.readNotificationIds.add(notification.id));
-    if (unread.length) {
-      saveReadNotificationIds(appState.readNotificationIds);
-    }
+    cards.forEach((card) => observer.observe(card));
   }
 
   function syncNotificationState() {
@@ -429,11 +458,14 @@
       return;
     }
     appState.readNotificationIdsSyncKey = storageKey;
-    // Violentmonkey propagates this key across open AO3 tabs so read badges and
-    // the unread count stay consistent without a separate backend.
     GM_addValueChangeListener(storageKey, (name, oldValue, newValue, remote) => {
       if (remote && name === readNotificationIdsStorageKey()) {
-        appState.readNotificationIds = loadReadNotificationIds();
+        const mergedIds = new Set([...appState.readNotificationIds, ...parseReadNotificationIds(newValue)]);
+        const changed = mergedIds.size > appState.readNotificationIds.size;
+        appState.readNotificationIds = mergedIds;
+        if (changed) {
+          saveReadNotificationIds(mergedIds);
+        }
         syncNotificationState();
       }
     });
@@ -441,11 +473,12 @@
 
   function loadReadNotificationIds() {
     const storageKey = readNotificationIdsStorageKey();
-    if (!storageKey) {
-      return new Set();
-    }
+    return storageKey ? parseReadNotificationIds(GM_getValue(storageKey, '[]')) : new Set();
+  }
+
+  function parseReadNotificationIds(value) {
     try {
-      const ids = JSON.parse(GM_getValue(storageKey, '[]'));
+      const ids = JSON.parse(value || '[]');
       return new Set(Array.isArray(ids) ? ids : []);
     } catch {
       return new Set();
@@ -455,7 +488,9 @@
   function saveReadNotificationIds(ids) {
     const storageKey = readNotificationIdsStorageKey();
     if (storageKey) {
-      GM_setValue(storageKey, JSON.stringify(Array.from(ids).slice(-200)));
+      const mergedIds = new Set([...loadReadNotificationIds(), ...ids]);
+      appState.readNotificationIds = mergedIds;
+      GM_setValue(storageKey, JSON.stringify(Array.from(mergedIds)));
     }
   }
 
